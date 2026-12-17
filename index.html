@@ -577,7 +577,13 @@ async function syncInvoices(parsedInvoices, uploaderName, uploadLabel, reportDat
         report_as_of_date: reportDate || uploadLabel,
         transaction_type: inv.transaction_type,
     }));
-    const { data: beforeRaw } = await db.from('invoices').select('document_number, open_balance, customers(name)');
+    let beforeRaw = [];
+    for (let from = 0; ; from += 1000) {
+        const { data: pg, error: pgErr } = await db.from('invoices').select('document_number, open_balance, customers(name)').order('id', { ascending: true }).range(from, from + 999);
+        if (pgErr) throw pgErr;
+        beforeRaw = beforeRaw.concat(pg || []);
+        if (!pg || pg.length < 1000) break;
+    }
     // Defensive dedupe by document_number — guards prior-AR totals and big
     // payment detection against ever double-counting if a duplicate row
     // somehow exists, regardless of the root cause.
@@ -1837,12 +1843,21 @@ function Dashboard({ profile, onSignOut }) {
         setNotesModal({ customerName: name, invoices: list });
     }
     const loadInvoices = useCallback(async () => {
-        const { data, error } = await db
-            .from('invoices')
-            .select('*, customers(id,name,assigned_to,days_to_pay,days_to_pay_note)')
-            .order('invoice_date', { ascending: true });
-        if (!error)
-            setInvoices(data || []);
+        // Page through the table: the API returns at most 1000 rows per request.
+        let all = [], failed = false;
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await db
+                .from('invoices')
+                .select('*, customers(id,name,assigned_to,days_to_pay,days_to_pay_note)')
+                .order('invoice_date', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, from + 999);
+            if (error) { failed = true; break; }
+            all = all.concat(data || []);
+            if (!data || data.length < 1000) break;
+        }
+        if (!failed)
+            setInvoices(all);
         setLoading(false);
     }, []);
     const loadNoteCounts = useCallback(async () => {
