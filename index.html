@@ -671,6 +671,46 @@ async function syncInvoices(parsedInvoices, uploaderName, uploadLabel, reportDat
         bigPaymentsError,
     };
 }
+
+/* ============================================================
+   NETSUITE SYNC BADGE — NetSuite pushes the aged A/R on a schedule and a
+   Supabase Edge Function syncs it automatically. This just shows when the
+   last sync happened and refreshes the screen when a new one lands.
+   ============================================================ */
+function NetSuiteSyncBadge({ onDone }) {
+    const [last, setLast] = useState(null);
+    const lastId = useRef(null);
+    const doneRef = useRef(onDone);
+    doneRef.current = onDone;
+    const load = useCallback(async () => {
+        try {
+            const { data, error } = await db.from('ar_feed')
+                .select('id, received_at, as_of_date, row_count, total_ar, status, imported_by')
+                .order('id', { ascending: false }).limit(1);
+            if (error || !data || !data.length) { setLast(null); return; }
+            const row = data[0];
+            if (lastId.current !== null && row.id !== lastId.current && row.status === 'imported') doneRef.current();
+            lastId.current = row.id;
+            setLast(row);
+        } catch (e) { setLast(null); }
+    }, []);
+    useEffect(() => {
+        load();
+        const t = setInterval(load, 3 * 60 * 1000);
+        const onVis = () => { if (document.visibilityState === 'visible') load(); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+    }, [load]);
+    if (!last) return null;
+    const when = new Date(last.received_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const ok = last.status === 'imported';
+    return React.createElement("div", {
+        className: "text-[11px] font-semibold rounded-full px-3 py-1.5 whitespace-nowrap",
+        style: ok ? { background: "#e3f4ea", color: "#1f6b43", border: "1px solid #a9d9bd" } : { background: "#fde8e4", color: "#a8422b", border: "1px solid #f0b4a8" },
+        title: ok ? (last.row_count + " lines · " + fmtMoney(Number(last.total_ar)) + " · as of " + last.as_of_date)
+                  : ("Last NetSuite push was not imported: " + (last.imported_by || last.status)),
+    }, ok ? "📡 NetSuite synced " + when : "⚠️ NetSuite push " + last.status + " " + when);
+}
 function UploadButton({ profile, onDone }) {
     const fileRef = useRef(null);
     const [busy, setBusy] = useState(false);
@@ -1957,6 +1997,7 @@ function Dashboard({ profile, onSignOut }) {
                 React.createElement("div", { className: "flex items-center gap-3" },
                     React.createElement("button", { className: "btn !font-bold", style: { background: "linear-gradient(135deg, var(--neon-amber), #8a641c)", color: "#fff", boxShadow: "0 2px 10px rgba(168,121,31,.3)" }, onClick: () => setBigPaymentsOpen(true), title: "Large invoices that dropped off the aging report since last week" }, "\uD83D\uDCB0 Big Payments"),
                     React.createElement("button", { className: "btn btn-ghost", onClick: () => setRecentNotesOpen(true), title: "Most recent notes from the whole team" }, "\uD83D\uDD50 Recent Notes"),
+                    React.createElement(NetSuiteSyncBadge, { onDone: loadInvoices }),
                     canEdit && React.createElement(UploadButton, { profile: profile, onDone: loadInvoices }),
                     React.createElement("div", { className: "flex items-center gap-2 pl-3 border-l border-stone-300" },
                         React.createElement("div", { className: "avatar", style: { background: initialsColor(profile.initials), color: "#04141a" } }, firstLetter(profile.initials)),
